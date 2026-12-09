@@ -7,7 +7,7 @@ export function createInitialQuestion(profile, session) {
   return {
     id: createId("q"),
     type: "fixed_profile_check",
-    text: `${name}さん、本日は${role}の面接練習です。まず、これまでのご経歴と今回の志望理由を簡潔に教えてください。`,
+    text: `${name}さん、本日は${role}の面接練習です。まず、この職種を志望する理由を教えてください。`,
     createdAt: nowIso()
   };
 }
@@ -31,10 +31,22 @@ export function analyzeAnswer(profile, _session, answerText) {
   };
 }
 
-export function createNextQuestion(lastAnalysis, session) {
-  const text = lastAnalysis?.needsDeepDive
-    ? `先ほどの回答について、${lastAnalysis.recommendedFocus}観点でもう少し詳しく説明してください。`
-    : `次に、${session.condition?.theme || "今回のテーマ"}に関連して、困難をどう乗り越えたか教えてください。`;
+function followUpTexts(answerText) {
+  const statement = answerText.trim().split(/[。！？!?\n]/u).filter(Boolean).at(-1)?.trim();
+  if (!statement) return [];
+  const excerpt = Array.from(statement);
+  const anchor = excerpt.length > 52 ? excerpt.slice(0, 51).join("") + "…" : statement;
+  const questions = /志望|魅力|興味|携わりたい|目指/.test(statement)
+    ? ["そう考えるきっかけになった経験を教えてください。", "希望する仕事のどんな場面で、それを実現したいですか。"]
+    : /担当|設計|実装|開発|改善|工夫/.test(statement)
+      ? ["その中で、ご自身が判断したことを一つ教えてください。", "その判断が役立ったか、どのように確かめましたか。"]
+      : ["そうお話しされた背景を、具体的な場面を一つ挙げて教えてください。"];
+  return questions.map(question => "「" + anchor + "」とのことですね。" + question);
+}
+
+export function createNextQuestion(lastAnalysis, session, answerText = session.answers?.at(-1)?.text || "") {
+  const text = followUpTexts(answerText).find(candidate => !isQuestionUsed(session, candidate))
+    || "次に、" + (session.condition?.theme || "今回のテーマ") + "について、印象に残っている経験を一つ教えてください。";
   return ensureDistinctQuestion({ id: createId("q"), type: lastAnalysis?.needsDeepDive ? "deep_dive" : "normal", text, createdAt: nowIso() }, session);
 }
 
@@ -113,14 +125,14 @@ export function interviewContext(profile, session) {
 }
 
 export function createInterviewAiService({ vertex = createVertexClient(), logger = console } = {}) {
-  const systemInstruction = "あなたは日本語の面接練習を支援する面接官です。入力データだけを根拠にし、個人情報を推測せず、矛盾は断定せず確認候補として扱ってください。JSONスキーマに従ってください。";
+  const systemInstruction = "あなたは日本語の面接練習を支援する面接官です。入力データだけを根拠にし、個人情報を推測せず、矛盾は断定せず確認候補として扱ってください。深掘りでは直前の回答に実際に出た言葉や行動を短く取り上げ、まだ答えられていない一点を平易な日本語で尋ねてください。志望理由にはきっかけ、行動には判断理由など、回答に合う観点を選んでください。話題を変える場合は切り替えを明示してください。JSONスキーマに従ってください。";
   return {
     async initialQuestion(profile, session) {
       try {
         const result = await vertex.generateJson({
           systemInstruction,
           responseSchema: textSchema,
-          prompt: `次のプロフィールと面接条件に合う最初の質問を1つ作成してください。経歴と志望理由を自然に確認してください。\n${interviewContext(profile, session)}`
+          prompt: `次のプロフィールと面接条件に合う最初の質問を1つ作成してください。テーマに沿った一つの話題を、短い一問で尋ねてください。\n${interviewContext(profile, session)}`
         });
         return { id: createId("q"), type: result.type || "initial", text: result.text, createdAt: nowIso() };
       } catch (error) {
@@ -168,7 +180,7 @@ export function createInterviewAiService({ vertex = createVertexClient(), logger
       } catch (error) {
         logger.warn?.("Gemini answer turn fallback", { code: error.code, finishReason: error.finishReason });
         const analysis = analyzeAnswer(profile, session, answerText);
-        return { analysis, nextQuestion: createNextQuestion(analysis, session) };
+        return { analysis, nextQuestion: createNextQuestion(analysis, session, answerText) };
       }
       const nextQuestion = ensureDistinctQuestion({
         id: createId("q"),
@@ -200,7 +212,7 @@ export function createDeterministicInterviewAiService() {
     analyze: async (profile, session, answerText) => analyzeAnswer(profile, session, answerText),
     analyzeAndNext: async (profile, session, answerText) => {
       const analysis = analyzeAnswer(profile, session, answerText);
-      return { analysis, nextQuestion: createNextQuestion(analysis, session) };
+      return { analysis, nextQuestion: createNextQuestion(analysis, session, answerText) };
     },
     nextQuestion: async (_profile, session) => createNextQuestion(session.answers.at(-1)?.analysis, session)
   };
